@@ -151,6 +151,7 @@ function errText(error) {
   const m = error?.message || String(error);
   if (/row-level security|permission denied/i.test(m)) return "ທ່ານບໍ່ມີສິດເຮັດລາຍການນີ້";
   if (/Failed to fetch|NetworkError/i.test(m)) return "ເຊື່ອມຕໍ່ server ບໍ່ໄດ້ — ກວດອິນເຕີເນັດ";
+  if (/task_members|set_task_members|is_task_member/i.test(m)) return "ຍັງບໍ່ໄດ້ແລ່ນ supabase/06_group_tasks.sql ໃນ SQL Editor";
   if (/task_updates/i.test(m)) return "ຍັງບໍ່ໄດ້ແລ່ນ supabase/05_task_updates.sql ໃນ SQL Editor";
   if (/progress|update_task_progress|PGRST202/i.test(m)) return "ຍັງບໍ່ໄດ້ແລ່ນ supabase/03_member_progress.sql ໃນ SQL Editor";
   if (/image_path|categor/i.test(m) && /does not exist|Could not find/i.test(m)) return "ຍັງບໍ່ໄດ້ແລ່ນ supabase/02_images_categories.sql ໃນ SQL Editor";
@@ -162,16 +163,22 @@ function errText(error) {
    ========================================================= */
 let warnedMigration = false;
 async function refresh() {
-  const [p, e, t, h, c] = await Promise.all([
+  const [p, e, t, h, c, tm] = await Promise.all([
     sb.from("profiles").select("*").order("created_at"),
     sb.from("equipment").select("*").order("code"),
     sb.from("tasks").select("*").order("created_at"),
     sb.from("history").select("*").order("time", { ascending: false }).limit(30),
     sb.from("categories").select("*").order("name"),
+    sb.from("task_members").select("task_id, member_id, added_at").order("added_at"),
   ]);
   const err = p.error || e.error || t.error || h.error;
   if (err) { toast("❌ " + errText(err)); return; }
   if (c.error && !warnedMigration) { warnedMigration = true; toast("⚠️ ຍັງບໍ່ໄດ້ແລ່ນ 02_images_categories.sql ໃນ Supabase"); }
+  if (tm.error && !warnedMigration) { warnedMigration = true; toast("⚠️ ຍັງບໍ່ໄດ້ແລ່ນ 06_group_tasks.sql ໃນ Supabase"); }
+  // ແນບລາຍຊື່ສະມາຊິກໃນກຸ່ມໃສ່ແຕ່ລະວຽກ (ຖ້າຍັງບໍ່ມີຕາຕະລາງ ໃຊ້ assignee ເດີມ)
+  const byTask = {};
+  for (const r of tm.error ? [] : tm.data) (byTask[r.task_id] ||= []).push(r.member_id);
+  for (const task of t.data) task.members = byTask[task.id] || (task.assignee ? [task.assignee] : []);
   data = { members: p.data, equipment: e.data, tasks: t.data, history: h.data, categories: c.error ? [] : c.data };
   renderAll();
 }
@@ -227,7 +234,10 @@ function subscribeRealtime() {
    ສິດການໃຊ້ງານ (ກວດຢູ່ໜ້າເວັບເພື່ອເຊື່ອງປຸ່ມ — server ກວດຊ້ຳດ້ວຍ RLS)
    ========================================================= */
 const isAdmin = () => me?.sys_role === "admin";
-const canEditTask = t => isAdmin() || t.assignee === me.id;
+const membersOf = t => t.members || (t.assignee ? [t.assignee] : []);
+const inTask = (t, uid) => membersOf(t).includes(uid);
+const namesOf = t => membersOf(t).map(memberName).join(", ") || NONE;
+const canEditTask = t => isAdmin() || inTask(t, me.id);
 const canReturn = e => isAdmin() || e.borrower === me.id;
 function deny() { toast("⛔ ທ່ານບໍ່ມີສິດເຮັດລາຍການນີ້"); return false; }
 
@@ -879,7 +889,18 @@ $("#board").innerHTML = TASK_STATUS.map((s, i) => `
     <div class="cards"></div>
   </div>`).join("");
 
-const canUpdateProgress = t => isAdmin() || t.assignee === me.id;
+const canUpdateProgress = t => isAdmin() || inTask(t, me.id);
+
+// ຮູບໂປຣໄຟລ໌ຊ້ອນກັນຂອງສະມາຊິກໃນກຸ່ມ
+function avStack(t, max = 4) {
+  const ids = membersOf(t);
+  if (!ids.length) return `<span class="who"><span class="mini-av" style="background:#94a3b8">?</span>${NONE}</span>`;
+  const shown = ids.slice(0, max).map(id =>
+    `<span class="mini-av" style="background:${avColor(id)}" title="${esc(memberName(id))}">${esc(initial(memberName(id)))}</span>`).join("");
+  const more = ids.length > max ? `<span class="mini-av more">+${ids.length - max}</span>` : "";
+  const label = ids.length === 1 ? esc(memberName(ids[0])) : `ກຸ່ມ ${ids.length} ຄົນ`;
+  return `<span class="who"><span class="av-stack">${shown}${more}</span>${label}</span>`;
+}
 const progressOf = t => (t.status === TASK_STATUS[2] ? 100 : t.progress || 0);
 function pline(t) {
   const p = progressOf(t);
@@ -896,12 +917,21 @@ function timeAgo(iso) {
 
 // ---- ຟອມຂອງ Admin (ສ້າງ / ແກ້ໄຂວຽກ) ----
 function taskForm(t = {}) {
-  const defAssignee = t.assignee ?? (currentPerson !== "all" ? currentPerson : "");
+  const chosen = t.id ? membersOf(t) : (currentPerson && currentPerson !== "all" ? [currentPerson] : []);
   return `
     ${field("ຊື່ວຽກ", "title", t.title, "text", "required")}
     <div class="field"><label>ລາຍລະອຽດ</label><textarea name="detail" rows="3">${esc(t.detail)}</textarea></div>
+    <div class="field">
+      <label>ມອບໃຫ້ <span class="muted" id="pickCount"></span></label>
+      <div class="pick-tools"><button type="button" class="btn small ghost" id="pickAll">ເລືອກທຸກຄົນ</button><button type="button" class="btn small ghost" id="pickNone">ລ້າງ</button></div>
+      <div class="picker">${data.members.map(m => `
+        <label class="pk"><input type="checkbox" name="members" value="${m.id}" ${chosen.includes(m.id) ? "checked" : ""}>
+          <span class="mini-av" style="background:${avColor(m.id)}">${esc(initial(m.name))}</span>
+          <span><b>${esc(m.name)}</b><small>${esc(m.role_title || "")}</small></span></label>`).join("")}
+      </div>
+      <div class="hint">ເລືອກໄດ້ຫຼາຍຄົນ — ທຸກຄົນໃນກຸ່ມຈະເຫັນວຽກນີ້ ແລະ ອັບເດດຄວາມຄືບໜ້າຮ່ວມກັນໄດ້</div>
+    </div>
     <div class="row">
-      ${selectField("ມອບໃຫ້", "assignee", memberOptions(), defAssignee)}
       ${field("ກຳນົດສົ່ງ", "due", t.due, "date")}
     </div>
     <div class="row">
@@ -911,7 +941,7 @@ function taskForm(t = {}) {
     ${t.id ? progressFields(t) : ""}`;
 }
 const taskRow = fd => ({
-  title: fd.title.trim(), detail: fd.detail.trim(), assignee: nullIfEmpty(fd.assignee),
+  title: fd.title.trim(), detail: fd.detail.trim(),
   due: nullIfEmpty(fd.due), priority: fd.priority, status: fd.status,
 });
 
@@ -955,12 +985,50 @@ function wireProgress(base = null) {
   });
 }
 
+const pickedMembers = () => [...document.querySelectorAll('#modalForm input[name="members"]:checked')].map(x => x.value);
+function wirePicker() {
+  const upd = () => {
+    const n = pickedMembers().length;
+    $("#pickCount").textContent = n ? `(${n} ຄົນ)` : "";
+    if (n) $("#modalError").classList.remove("show");
+  };
+  document.querySelectorAll('#modalForm input[name="members"]').forEach(x => x.addEventListener("change", upd));
+  $("#pickAll").addEventListener("click", () => { document.querySelectorAll('#modalForm input[name="members"]').forEach(x => (x.checked = true)); upd(); });
+  $("#pickNone").addEventListener("click", () => { document.querySelectorAll('#modalForm input[name="members"]').forEach(x => (x.checked = false)); upd(); });
+  upd();
+}
+// ບັນທຶກວຽກ + ສະມາຊິກໃນກຸ່ມ
+async function saveTask(id, row, ids, okMsg, logText) {
+  busy(true);
+  try {
+    row.assignee = ids[0] || null;
+    let taskId = id;
+    if (id) {
+      const { error } = await sb.from("tasks").update(row).eq("id", id);
+      if (error) return modalErr(errText(error));
+    } else {
+      const { data: created, error } = await sb.from("tasks").insert(row).select("id").single();
+      if (error) return modalErr(errText(error));
+      taskId = created.id;
+    }
+    const { error: mErr } = await sb.rpc("set_task_members", { p_task: taskId, p_members: ids });
+    if (mErr) return modalErr(errText(mErr));
+    await log(logText);
+    await refresh();
+    success(okMsg, logText);
+  } finally { busy(false); }
+}
+
 $("#addTaskBtn").addEventListener("click", () => {
   if (!isAdmin()) return deny();
   openModal("ມອບໝາຍວຽກໃໝ່", taskForm(), fd => {
     const row = { ...taskRow(fd), created_by: me.id, progress: fd.status === TASK_STATUS[2] ? 100 : 0 };
-    return run(sb.from("tasks").insert(row), "ມອບໝາຍວຽກສຳເລັດແລ້ວ", `ມອບວຽກ "${row.title}" ໃຫ້ ${memberName(row.assignee)}`);
+    const ids = pickedMembers();
+    if (!ids.length) return modalErr("ກະລຸນາເລືອກຜູ້ຮັບຜິດຊອບຢ່າງໜ້ອຍ 1 ຄົນ");
+    return saveTask(null, row, ids, "ມອບໝາຍວຽກສຳເລັດແລ້ວ",
+      `ມອບວຽກ "${row.title}" ໃຫ້ ${ids.length > 1 ? `ກຸ່ມ ${ids.length} ຄົນ (${ids.map(memberName).join(", ")})` : memberName(ids[0])}`);
   });
+  wirePicker();
 });
 
 function editTask(id) {
@@ -968,9 +1036,12 @@ function editTask(id) {
   const t = data.tasks.find(x => x.id === id);
   openModal("ແກ້ໄຂວຽກ", taskForm(t), fd => {
     const row = { ...taskRow(fd), progress: fd.status === TASK_STATUS[2] ? 100 : +fd.progress, progress_note: fd.progress_note.trim() };
-    return run(sb.from("tasks").update(row).eq("id", id), "ບັນທຶກສຳເລັດແລ້ວ", `ແກ້ໄຂວຽກ "${row.title}"`);
+    const ids = pickedMembers();
+    if (!ids.length) return modalErr("ກະລຸນາເລືອກຜູ້ຮັບຜິດຊອບຢ່າງໜ້ອຍ 1 ຄົນ");
+    return saveTask(id, row, ids, "ບັນທຶກສຳເລັດແລ້ວ", `ແກ້ໄຂວຽກ "${row.title}"`);
   });
   wireProgress();
+  wirePicker();
 }
 
 // ---- ສະມາຊິກ (ແລະ admin) ອັບເດດຄວາມຄືບໜ້າ ----
@@ -1045,7 +1116,7 @@ async function openTaskLog(id) {
   if (!t) return;
   openModal("📜 ປະຫວັດຄວາມຄືບໜ້າ", `
     <div class="task-info"><div class="t">${esc(t.title)}</div>
-      <div class="d">👤 ${esc(memberName(t.assignee))}${t.due ? ` · 📅 ${fmtDate(t.due)}` : ""} · ${esc(t.status)}</div>
+      <div class="d">👥 ${esc(namesOf(t))}${t.due ? ` · 📅 ${fmtDate(t.due)}` : ""} · ${esc(t.status)}</div>
       ${pline(t)}</div>
     <div class="tl" id="tlBody"><div class="muted">ກຳລັງໂຫຼດ...</div></div>`, null, { viewOnly: true, wide: true });
   const rows = await loadLog(id);
@@ -1088,8 +1159,8 @@ function renderPersonBar() {
   if (!isAdmin()) { $("#personBar").innerHTML = ""; return; }
   const people = [["all", "ທຸກຄົນ"], ...data.members.map(m => [m.id, m.id === me.id ? m.name + " (ຂ້ອຍ)" : m.name]), ["", "ບໍ່ລະບຸ"]];
   $("#personBar").innerHTML = people.map(([id, name]) => {
-    if (id === "" && !data.tasks.some(t => !t.assignee)) return "";
-    const n = data.tasks.filter(t => (id === "all" || (t.assignee || "") === id) && t.status !== TASK_STATUS[2]).length;
+    if (id === "" && !data.tasks.some(t => !membersOf(t).length)) return "";
+    const n = data.tasks.filter(t => (id === "all" || (id === "" ? !membersOf(t).length : inTask(t, id))) && t.status !== TASK_STATUS[2]).length;
     const av = id === "all" ? "👥" : initial(name);
     const bg = id === "all" ? "#475569" : avColor(id);
     return `<button class="chip ${currentPerson === id ? "active" : ""}" onclick="selectPerson('${id}')">
@@ -1107,7 +1178,7 @@ function renderTasks() {
   if (currentPerson !== "all" && currentPerson !== "" && !data.members.some(m => m.id === currentPerson)) currentPerson = "all";
   renderPersonBar();
   const list = data.tasks
-    .filter(t => currentPerson === "all" || (t.assignee || "") === currentPerson)
+    .filter(t => currentPerson === "all" || (currentPerson === "" ? !membersOf(t).length : inTask(t, currentPerson)))
     .sort((a, b) => (PRIORITY.indexOf(a.priority) - PRIORITY.indexOf(b.priority)) || (a.due || "9").localeCompare(b.due || "9"));
 
   document.querySelectorAll(".column").forEach(col => {
@@ -1138,11 +1209,11 @@ function renderTasks() {
         ${t.progress_note ? `<div class="note">💬 ${esc(t.progress_note)}</div>` : ""}
         ${updater}
         <div class="foot">
-          <span class="who"><span class="mini-av" style="background:${avColor(t.assignee)}">${esc(initial(memberName(t.assignee)))}</span>${esc(memberName(t.assignee))}</span>
+          ${avStack(t)}
           <span class="task-actions">${arrows}${adminBtns}</span>
         </div>
         <div class="card-btns">
-          ${can && idx !== 2 ? `<button class="btn small info" onclick="updateProgress('${t.id}')">📝 ບັນທຶກຄວາມຄືບໜ້າ</button>` : ""}
+          ${can && idx !== 2 ? `<button class="btn small info" onclick="updateProgress('${t.id}')">📝 ບັນທຶກ</button>` : ""}
           <button class="btn small ghost" onclick="openTaskLog('${t.id}')">📜 ປະຫວັດ</button>
         </div>
       </div>`;
@@ -1232,7 +1303,7 @@ function renderMembers() {
     ? "ສ້າງບັນຊີ, ກຳນົດສິດ ແລະ ຣີເຊັດລະຫັດຜ່ານໃຫ້ສະມາຊິກ"
     : "ລາຍຊື່ຄົນໃນທີມ ແລະ ວຽກຂອງແຕ່ລະຄົນ";
   $("#memberGrid").innerHTML = data.members.map(m => {
-    const mine = data.tasks.filter(t => t.assignee === m.id);
+    const mine = data.tasks.filter(t => inTask(t, m.id));
     const open = mine.filter(t => t.status !== TASK_STATUS[2]).length;
     const borrowed = data.equipment.filter(e => e.borrower === m.id).length;
     return `<div class="member ${m.id === me.id ? "me" : ""}">
@@ -1295,7 +1366,7 @@ function renderDashboard() {
   const soon = openTasks.filter(t => t.due && t.due <= offsetDate(3)).sort((a, b) => a.due.localeCompare(b.due));
   $("#dueList").innerHTML = soon.map(t => {
     const late = t.due < today();
-    return `<li><span><b>${esc(t.title)}</b>${isAdmin() ? ` · ${esc(memberName(t.assignee))}` : ""}</span><span class="badge ${late ? "st-2" : "st-3"}">${fmtDate(t.due)}</span></li>`;
+    return `<li><span><b>${esc(t.title)}</b>${isAdmin() || membersOf(t).length > 1 ? ` · ${esc(namesOf(t))}` : ""}</span><span class="badge ${late ? "st-2" : "st-3"}">${fmtDate(t.due)}</span></li>`;
   }).join("") || `<li class="empty-li">ບໍ່ມີວຽກໃກ້ຮອດກຳນົດ 👍</li>`;
 
   // ຊື່ຜູ້ເຮັດມາຈາກ actor (ກວດຢູ່ server) ບໍ່ແມ່ນຈາກຂໍ້ຄວາມ → ປອມຊື່ຄົນອື່ນບໍ່ໄດ້
@@ -1309,9 +1380,9 @@ function renderDashboard() {
 
 // Admin: ສະຫຼຸບຄວາມຄືບໜ້າຂອງແຕ່ລະຄົນ
 function renderTeamProgress() {
-  const people = data.members.filter(m => data.tasks.some(t => t.assignee === m.id));
+  const people = data.members.filter(m => data.tasks.some(t => inTask(t, m.id)));
   $("#teamProgress").innerHTML = people.map(m => {
-    const mine = data.tasks.filter(t => t.assignee === m.id);
+    const mine = data.tasks.filter(t => inTask(t, m.id));
     const open = mine.filter(t => t.status !== TASK_STATUS[2]);
     const done = mine.length - open.length;
     const late = open.filter(t => t.due && t.due < today()).length;
@@ -1334,7 +1405,7 @@ function renderMyTasks() {
   $("#myTasks").innerHTML = list.map(t => {
     const late = t.due && t.due < today();
     return `<div class="mt">
-      <div><div class="t">${esc(t.title)}</div><div class="d ${late ? "late" : ""}">${t.status}${t.due ? ` · 📅 ${fmtDate(t.due)}${late ? " ເກີນກຳນົດ" : ""}` : ""}</div></div>
+      <div><div class="t">${esc(t.title)}</div><div class="d ${late ? "late" : ""}">${t.status}${t.due ? ` · 📅 ${fmtDate(t.due)}${late ? " ເກີນກຳນົດ" : ""}` : ""}${membersOf(t).length > 1 ? ` · 👥 ກຸ່ມ ${membersOf(t).length} ຄົນ` : ""}</div></div>
       ${pline(t)}
       <span class="mt-btns"><button class="btn small info" onclick="updateProgress('${t.id}')">📝 ບັນທຶກ</button>
       <button class="btn small ghost icon-btn" title="ປະຫວັດ" onclick="openTaskLog('${t.id}')">📜</button></span>

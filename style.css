@@ -585,3 +585,20 @@ body.is-admin .member-only { display: none !important; }
 .b-li-l { display: flex; align-items: center; gap: 10px; }
 .thumb.sm { width: 38px; height: 38px; border-radius: 8px; flex-shrink: 0; cursor: pointer; }
 .list li.b-more { justify-content: center; color: var(--primary); cursor: pointer; font-weight: 500; }
+
+/* =========================================================
+   ວຽກກຸ່ມ
+   ========================================================= */
+.av-stack { display: inline-flex; margin-right: 4px; }
+.av-stack .mini-av { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: 11px; font-weight: 600; border: 2px solid #fff; margin-left: -7px; }
+.av-stack .mini-av:first-child { margin-left: 0; }
+.av-stack .mini-av.more { background: #e2e8f0; color: #475569; }
+.pick-tools { display: flex; gap: 6px; margin-bottom: 8px; }
+.picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; max-height: 240px; overflow-y: auto; padding: 2px; }
+.field .pk { display: flex; align-items: center; gap: 10px; border: 1.5px solid var(--line); border-radius: 12px; padding: 8px 10px; cursor: pointer; margin: 0; transition: border-color .15s, background .15s; }
+.pk:hover { border-color: #c7d2fe; }
+.pk input { width: auto; accent-color: var(--primary); }
+.pk .mini-av { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 13px; flex-shrink: 0; }
+.pk b { display: block; font-size: 13.5px; color: var(--text); font-weight: 600; }
+.pk small { display: block; font-size: 11.5px; color: var(--muted); }
+.pk:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); }
